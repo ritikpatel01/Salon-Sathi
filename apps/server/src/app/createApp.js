@@ -40,6 +40,7 @@ function createApp(policy, { ready, components, serving = ready }) {
   } = require("../middleware/csrfMiddleware");
 
   const app = express();
+  if (process.env.NODE_ENV === "production") app.set("trust proxy", 1);
   app.use(requestObservability);
 
   // Validate that an imported handler is a function
