@@ -19,6 +19,9 @@ function createEmailProvider(policy) {
       },
     };
   }
+  if (policy.mode === "primary" && (process.env.RESEND_API_KEY || process.env.RESEND_FROM)) {
+    return resendTransport();
+  }
   authorize(policy, "smtp");
   return smtpTransport();
 }
@@ -59,6 +62,7 @@ const smtpTransport = () => {
   }
 
   return {
+    provider: "SMTP",
     transporter: require("nodemailer").createTransport({
       host: SMTP_HOST,
       port,
@@ -74,6 +78,53 @@ const smtpTransport = () => {
   };
 };
 
+const resendTransport = () => {
+  const { RESEND_API_KEY, RESEND_FROM } = process.env;
+  if (!RESEND_API_KEY || !RESEND_FROM) {
+    const error = new Error("Email API is not configured. Set RESEND_API_KEY and RESEND_FROM.");
+    error.code = "EMAIL_NOT_CONFIGURED";
+    throw error;
+  }
+  const request = async (body) => {
+    let response;
+    try {
+      response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      const error = new Error("Email API request failed.");
+      error.name = "EmailProviderError";
+      error.code = "RESEND_CONNECTION_FAILED";
+      throw error;
+    }
+    if (!response.ok) {
+      const error = new Error("Email API rejected the request.");
+      error.name = "EmailProviderError";
+      error.code = [401, 403].includes(response.status) ? "RESEND_AUTH_FAILED" : "EMAIL_PROVIDER_REJECTED";
+      error.responseCode = response.status;
+      throw error;
+    }
+    return response.json();
+  };
+  return {
+    provider: "Resend API",
+    from: RESEND_FROM,
+    transporter: {
+      // Sending-only Resend keys cannot call account read endpoints. Actual delivery
+      // below verifies the key; this preflight only checks the required configuration.
+      async verify() {},
+      async sendMail({ to, subject, text, html }) {
+        const result = await request({ from: RESEND_FROM, to, subject, text, html });
+        return { accepted: [to], rejected: [], responseCode: 200, messageId: result?.id };
+      },
+      close() {},
+    },
+  };
+};
+
 const safeCode = (value, fallback) => /^[A-Z0-9_]{1,64}$/.test(String(value || "")) ? String(value) : fallback;
 const safeName = (value) => /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(String(value || "")) ? value : undefined;
 const safeGuardReason = (value) => /^[a-z0-9-]{1,64}$/.test(String(value || "")) ? value : undefined;
@@ -82,7 +133,10 @@ const safeFailureMessage = (code, originalCode, guardReason) => {
   if (code === "EDNS" && originalCode === "ETIMEOUT") return "SMTP DNS resolution timed out.";
   if (code === "ECONNECTION") return "SMTP connection could not be established.";
   if (code === "EAUTH") return "SMTP authentication failed.";
-  return "SMTP message delivery failed.";
+  if (code === "RESEND_AUTH_FAILED") return "Resend API authentication failed.";
+  if (code === "RESEND_CONNECTION_FAILED") return "Resend API connection could not be established.";
+  if (code === "EMAIL_PROVIDER_REJECTED") return "Email provider rejected the request.";
+  return "Email provider delivery failed.";
 };
 const safeCommand = (value) => {
   const command = String(value || "").toUpperCase();
@@ -111,8 +165,11 @@ function logIsolatedRecoveryCode(policy, code, expiresInMinutes) {
 }
 
 const sendMessage = async ({ to, subject, text, html }) => {
+  let provider = "SMTP";
   try {
-    const { transporter, from } = getTransport();
+    const transport = getTransport();
+    provider = transport.provider || provider;
+    const { transporter, from } = transport;
     const info = await transporter.sendMail({ from, to, subject, text, html });
     const accepted = Array.isArray(info?.accepted) ? info.accepted : [];
     const rejected = Array.isArray(info?.rejected) ? info.rejected : [];
@@ -146,12 +203,12 @@ const sendMessage = async ({ to, subject, text, html }) => {
       success: true,
       acceptedCount,
       rejectedCount,
-      status: "accepted_by_smtp",
+      status: provider === "SMTP" ? "accepted_by_smtp" : "accepted_by_provider",
     };
   } catch (error) {
     const code = safeCode(error.code, "EMAIL_SEND_FAILED");
     const diagnostic = smtpDiagnostic(error);
-    console.warn("SMTP message delivery failed.", {
+    console.warn(`${provider} message delivery failed.`, {
       stage: "sendMail",
       name: diagnostic.name,
       message: diagnostic.safeMessage,
@@ -173,8 +230,8 @@ const sendMessage = async ({ to, subject, text, html }) => {
       error: {
         code,
         message: error.code === "EMAIL_NOT_CONFIGURED"
-          ? "Email service is not configured. Check the SMTP settings."
-          : "The SMTP server could not send the message.",
+          ? "Email service is not configured. Check the provider settings."
+          : "The configured email provider could not send the message.",
         diagnostic,
       },
     };
