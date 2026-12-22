@@ -1,0 +1,32 @@
+{
+  "name": "salon-sathi",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "local:setup": "node scripts/local.mjs setup",
+    "local:doctor": "node scripts/local.mjs doctor",
+    "local:infra:start": "node scripts/local.mjs infra:start",
+    "local:mongo": "node scripts/local.mjs mongo",
+    "local:mongo:init": "node scripts/local.mjs mongo:init",
+    "local:infra:init": "node scripts/local.mjs infra:init",
+    "local:status": "node scripts/local.mjs status",
+    "local:server": "node scripts/local.mjs server",
+    "local:web": "node scripts/local.mjs web",
+    "local:dev": "node scripts/local.mjs dev",
+    "local:stop": "node scripts/local.mjs stop",
+    "local:indexes": "node scripts/local.mjs indexes",
+    "test": "npm run test --workspace=server && npm run test --workspace=web"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "apps/server",
+    "apps/mobile",
+    "packages/shared"
+  ]
+}
