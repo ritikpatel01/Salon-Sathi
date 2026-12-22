@@ -1,6 +1,12 @@
-function allowedFrontendOrigin(origin, mode, bookingOriginValue) {
+function allowedFrontendOrigin(origin, mode, bookingOriginValue, frontendOrigin) {
   if (!origin) return false;
-  if (["http://localhost:5173", "http://localhost:5174"].includes(origin)) return true;
+  if ([
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "https://salon-sathi-web.onrender.com",
+    frontendOrigin,
+    bookingOriginValue,
+  ].filter(Boolean).includes(origin)) return true;
   if (mode === "isolated") {
     try {
       const parsed = new URL(origin);
@@ -24,6 +30,7 @@ function createApp(policy, { ready, components, serving = ready }) {
   const cors = require("cors");
 
   const { bookingOrigin } = require("../config/bookingReadiness");
+  const frontendOrigin = String(process.env.FRONTEND_URL || "").trim().replace(/\/+$/, "");
   const requestObservability = require("../middleware/requestObservabilityMiddleware");
   const healthController = require("../controllers/healthController");
 
@@ -57,13 +64,15 @@ function createApp(policy, { ready, components, serving = ready }) {
     })
   );
 
-  // CORS configuration
-  app.use(
-    cors({
-      origin: (origin, callback) => callback(null, allowedFrontendOrigin(origin, policy.mode, bookingOrigin())),
-      credentials: true,
-    })
-  );
+  // CORS configuration. Requests without an Origin header continue normally.
+  const corsOptions = {
+    origin: (origin, callback) => callback(null, !origin || allowedFrontendOrigin(origin, policy.mode, bookingOrigin(), frontendOrigin)),
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token", "x-csrf-token", "X-SalonSathi-Session", "Idempotency-Key"],
+  };
+  app.options(/.*/, cors(corsOptions));
+  app.use(cors(corsOptions));
 
   // General middleware
   app.use("/api/public/booking", express.json({ limit: "4kb" }), (error, req, res, next) => {
