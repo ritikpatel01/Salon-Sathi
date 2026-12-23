@@ -83,7 +83,8 @@ const brevoTransport = () => {
     from: { name: BREVO_FROM_NAME, email: BREVO_FROM },
     transporter: {
       async verify() {
-        await request("https://api.brevo.com/v3/account", { method: "GET" });
+        // Configuration was validated when this transport was created; scoped
+        // Brevo keys may send email without access to the account endpoint.
       },
       async sendMail({ to, subject, text, html }) {
         const { response, responseBody } = await request("https://api.brevo.com/v3/smtp/email", {
