@@ -1,5 +1,4 @@
 const { authorize, startupPolicy } = require("../bootstrap/startupPolicy");
-const net = require("node:net");
 
 function createEmailProvider(policy) {
   authorize(policy, "providers");
@@ -19,11 +18,8 @@ function createEmailProvider(policy) {
       },
     };
   }
-  if (policy.mode === "primary" && (process.env.RESEND_API_KEY || process.env.RESEND_FROM)) {
-    return resendTransport();
-  }
-  authorize(policy, "smtp");
-  return smtpTransport();
+  authorize(policy, "network");
+  return brevoTransport();
 }
 
 let installedPolicy;
@@ -47,78 +43,62 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => (
   "'": "&#39;",
 }[character]));
 
-const smtpTransport = () => {
-  const { SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
-  const port = Number(SMTP_PORT);
-  if (!SMTP_HOST || !Number.isInteger(port) || port <= 0 || !SMTP_FROM) {
-    const error = new Error("Email is not configured. Set SMTP_HOST, SMTP_PORT, and SMTP_FROM.");
-    error.code = "EMAIL_NOT_CONFIGURED";
-    throw error;
-  }
-  if (Boolean(SMTP_USER) !== Boolean(SMTP_PASS)) {
-    const error = new Error("SMTP_USER and SMTP_PASS must either both be set or both be omitted.");
+const brevoTransport = () => {
+  const { BREVO_API_KEY, BREVO_FROM } = process.env;
+  const BREVO_FROM_NAME = process.env.BREVO_FROM_NAME?.trim() || "Salon-Sathi";
+  if (!BREVO_API_KEY || !BREVO_FROM) {
+    const error = new Error("Email is not configured. Set BREVO_API_KEY and BREVO_FROM.");
     error.code = "EMAIL_NOT_CONFIGURED";
     throw error;
   }
 
-  return {
-    provider: "SMTP",
-    transporter: require("nodemailer").createTransport({
-      host: SMTP_HOST,
-      port,
-      secure: SMTP_SECURE === "true",
-      family: 4,
-      tls: { family: 4, rejectUnauthorized: true },
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 15000,
-      ...(SMTP_USER && SMTP_PASS ? { auth: { user: SMTP_USER, pass: SMTP_PASS } } : {}),
-    }),
-    from: SMTP_FROM,
-  };
-};
-
-const resendTransport = () => {
-  const { RESEND_API_KEY, RESEND_FROM } = process.env;
-  if (!RESEND_API_KEY || !RESEND_FROM) {
-    const error = new Error("Email API is not configured. Set RESEND_API_KEY and RESEND_FROM.");
-    error.code = "EMAIL_NOT_CONFIGURED";
-    throw error;
-  }
-  const request = async (body) => {
-    let response;
+  const request = async (url, init) => {
     try {
-      response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      const response = await fetch(url, {
+        ...init,
+        headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json", ...init?.headers },
         signal: AbortSignal.timeout(10_000),
       });
-    } catch {
+      const responseBody = await response.text();
+      if (!response.ok) {
+        console.error("Brevo email API request failed.", { status: response.status, body: responseBody });
+        const error = new Error(`Brevo email API returned status ${response.status}.`);
+        error.name = "BrevoApiError";
+        error.code = "BREVO_API_ERROR";
+        error.responseCode = response.status;
+        throw error;
+      }
+      return { response, responseBody };
+    } catch (cause) {
+      if (cause?.code === "BREVO_API_ERROR") throw cause;
       const error = new Error("Email API request failed.");
       error.name = "EmailProviderError";
-      error.code = "RESEND_CONNECTION_FAILED";
+      error.code = "BREVO_CONNECTION_FAILED";
       throw error;
     }
-    if (!response.ok) {
-      const error = new Error("Email API rejected the request.");
-      error.name = "EmailProviderError";
-      error.code = [401, 403].includes(response.status) ? "RESEND_AUTH_FAILED" : "EMAIL_PROVIDER_REJECTED";
-      error.responseCode = response.status;
-      throw error;
-    }
-    return response.json();
   };
+
   return {
-    provider: "Resend API",
-    from: RESEND_FROM,
+    provider: "Brevo",
+    from: { name: BREVO_FROM_NAME, email: BREVO_FROM },
     transporter: {
-      // Sending-only Resend keys cannot call account read endpoints. Actual delivery
-      // below verifies the key; this preflight only checks the required configuration.
-      async verify() {},
+      async verify() {
+        await request("https://api.brevo.com/v3/account", { method: "GET" });
+      },
       async sendMail({ to, subject, text, html }) {
-        const result = await request({ from: RESEND_FROM, to, subject, text, html });
-        return { accepted: [to], rejected: [], responseCode: 200, messageId: result?.id };
+        const { response, responseBody } = await request("https://api.brevo.com/v3/smtp/email", {
+          method: "POST",
+          body: JSON.stringify({
+            sender: { name: BREVO_FROM_NAME, email: BREVO_FROM },
+            to: [{ email: to }],
+            subject,
+            htmlContent: html,
+            textContent: text,
+          }),
+        });
+        let result;
+        try { result = responseBody ? JSON.parse(responseBody) : {}; } catch { result = {}; }
+        return { accepted: [to], rejected: [], responseCode: response.status, messageId: result?.messageId };
       },
       close() {},
     },
@@ -129,32 +109,19 @@ const safeCode = (value, fallback) => /^[A-Z0-9_]{1,64}$/.test(String(value || "
 const safeName = (value) => /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(String(value || "")) ? value : undefined;
 const safeGuardReason = (value) => /^[a-z0-9-]{1,64}$/.test(String(value || "")) ? value : undefined;
 const safeFailureMessage = (code, originalCode, guardReason) => {
-  if (guardReason) return `Local network guard rejected SMTP connection (${guardReason}).`;
-  if (code === "EDNS" && originalCode === "ETIMEOUT") return "SMTP DNS resolution timed out.";
-  if (code === "ECONNECTION") return "SMTP connection could not be established.";
-  if (code === "EAUTH") return "SMTP authentication failed.";
-  if (code === "RESEND_AUTH_FAILED") return "Resend API authentication failed.";
-  if (code === "RESEND_CONNECTION_FAILED") return "Resend API connection could not be established.";
-  if (code === "EMAIL_PROVIDER_REJECTED") return "Email provider rejected the request.";
+  if (guardReason) return `Email network guard rejected the request (${guardReason}).`;
+  if (code === "BREVO_API_ERROR") return "Brevo rejected the email request.";
+  if (code === "BREVO_CONNECTION_FAILED") return "Brevo could not be reached.";
+  if (code === "EDNS" && originalCode === "ETIMEOUT") return "Email provider DNS resolution timed out.";
   return "Email provider delivery failed.";
 };
-const safeCommand = (value) => {
-  const command = String(value || "").toUpperCase();
-  const allowed = ["CONN", "EHLO", "HELO", "AUTH", "MAIL FROM", "RCPT TO", "DATA", "QUIT", "STARTTLS"];
-  return allowed.find((candidate) => command.startsWith(candidate)) || undefined;
-};
-const smtpDiagnostic = (error) => ({
+const emailDiagnostic = (error) => ({
   name: safeName(error.name),
   originalCode: safeCode(error.originalCode, undefined),
   guardReason: safeGuardReason(error.guardReason),
   safeMessage: safeFailureMessage(safeCode(error.code, "EMAIL_SEND_FAILED"),
     safeCode(error.originalCode, undefined), safeGuardReason(error.guardReason)),
   responseCode: Number.isInteger(error.responseCode) ? error.responseCode : undefined,
-  command: safeCommand(error.command),
-  syscall: /^[A-Za-z0-9_]{1,32}$/.test(String(error.syscall || "")) ? error.syscall : undefined,
-  address: (net.isIP(String(error.address || "")) || /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251})$/.test(String(error.address || "")))
-    ? error.address : undefined,
-  port: Number.isInteger(error.port) && error.port > 0 && error.port <= 65535 ? error.port : undefined,
 });
 const addressOf = (recipient) => String(typeof recipient === "string" ? recipient : recipient?.address || "").trim().toLowerCase();
 
@@ -165,7 +132,7 @@ function logIsolatedRecoveryCode(policy, code, expiresInMinutes) {
 }
 
 const sendMessage = async ({ to, subject, text, html }) => {
-  let provider = "SMTP";
+  let provider = "Brevo";
   try {
     const transport = getTransport();
     provider = transport.provider || provider;
@@ -173,8 +140,6 @@ const sendMessage = async ({ to, subject, text, html }) => {
     const info = await transporter.sendMail({ from, to, subject, text, html });
     const accepted = Array.isArray(info?.accepted) ? info.accepted : [];
     const rejected = Array.isArray(info?.rejected) ? info.rejected : [];
-    const rejectedErrors = Array.isArray(info?.rejectedErrors) ? info.rejectedErrors : [];
-    const rejectionDetails = rejectedErrors[0];
     const recipientAccepted = accepted.some((recipient) => addressOf(recipient) === addressOf(to));
     const recipientRejected = rejected.some((recipient) => addressOf(recipient) === addressOf(to));
     const acceptedCount = accepted.length;
@@ -188,12 +153,10 @@ const sendMessage = async ({ to, subject, text, html }) => {
         error: {
           code: recipientRejected ? "EMAIL_RECIPIENT_REJECTED" : "EMAIL_NO_ACCEPTED_RECIPIENTS",
           message: recipientRejected
-            ? "The mail server rejected the invitation recipient. Check sender authorization and recipient address."
-            : "The mail server accepted no invitation recipients.",
+            ? "The email provider rejected the recipient. Check sender authorization and recipient address."
+            : "The email provider accepted no recipients.",
           diagnostic: {
             responseCode: Number.isInteger(info?.responseCode) ? info.responseCode : undefined,
-            rejectionResponseCode: Number.isInteger(rejectionDetails?.responseCode) ? rejectionDetails.responseCode : undefined,
-            command: safeCommand(rejectionDetails?.command || info?.command),
           },
         },
       };
@@ -203,23 +166,18 @@ const sendMessage = async ({ to, subject, text, html }) => {
       success: true,
       acceptedCount,
       rejectedCount,
-      status: provider === "SMTP" ? "accepted_by_smtp" : "accepted_by_provider",
+      status: "accepted_by_provider",
     };
   } catch (error) {
     const code = safeCode(error.code, "EMAIL_SEND_FAILED");
-    const diagnostic = smtpDiagnostic(error);
+    const diagnostic = emailDiagnostic(error);
     console.warn(`${provider} message delivery failed.`, {
       stage: "sendMail",
       name: diagnostic.name,
       message: diagnostic.safeMessage,
       code,
       originalCode: diagnostic.originalCode,
-      guardReason: diagnostic.guardReason,
       responseCode: diagnostic.responseCode,
-      command: diagnostic.command,
-      syscall: diagnostic.syscall,
-      address: diagnostic.address,
-      port: diagnostic.port,
       acceptedCount: Array.isArray(error.accepted) ? error.accepted.length : 0,
       rejectedCount: Array.isArray(error.rejected) ? error.rejected.length : 0,
     });
@@ -262,17 +220,17 @@ const sendWelcomeEmail = async ({ email, name }) => {
   const safeName = escapeHtml(displayName);
   const text = `Welcome to the SalonSathi family, ${displayName}!\n\nYour account is ready. SalonSathi brings your salon bookings, team, and day-to-day work into one clear workspace.\n\nThanks for joining us,\nThe SalonSathi team`;
   const html = `<div style="background:#0b0614;color:#f5eefb;padding:32px;font-family:Arial,sans-serif"><div style="max-width:560px;margin:0 auto;border:1px solid rgba(232,121,249,.25);border-radius:18px;background:#160d20;padding:28px"><p style="margin:0 0 12px;color:#e879f9;font-size:13px;font-weight:700;letter-spacing:.08em">SALONSATHI</p><h1 style="margin:0 0 18px;font-size:24px">Welcome to the SalonSathi family!</h1><p style="margin:0 0 14px;color:#e5dce9">Hi ${safeName},</p><p style="margin:0;color:#c7bacd;line-height:1.7">Your account is ready. SalonSathi brings your salon bookings, team, and day-to-day work into one clear workspace.</p><p style="margin:24px 0 0;color:#c7bacd;line-height:1.7">Thanks for joining us,<br /><strong style="color:#f5eefb">The SalonSathi team</strong></p></div></div>`;
-  console.info("Welcome email delivery started.", { provider: "smtp" });
+  console.info("Welcome email delivery started.", { provider: "Brevo" });
   const result = await sendMessage({ to: email, subject: "Welcome to the SalonSathi family!", text, html });
   if (result.success) {
-    console.info("Welcome email accepted by SMTP.", { provider: "smtp" });
+    console.info("Welcome email accepted by provider.", { provider: "Brevo" });
   } else {
     const code = safeCode(result.error?.code, "EMAIL_DELIVERY_FAILED");
     const responseCode = result.error?.diagnostic?.responseCode;
     console.warn("Welcome email delivery failed.", {
-      provider: "smtp",
+      provider: "Brevo",
       category: code,
-      ...(Number.isInteger(responseCode) && { smtpResponseCode: responseCode }),
+      ...(Number.isInteger(responseCode) && { responseCode }),
     });
   }
   return result;
@@ -330,7 +288,7 @@ const verifyRecoveryTransport = async () => {
   } catch (error) {
     return {
       success: false,
-      error: { code: safeCode(error.code, "EMAIL_TRANSPORT_FAILED"), diagnostic: smtpDiagnostic(error) },
+      error: { code: safeCode(error.code, "EMAIL_TRANSPORT_FAILED"), diagnostic: emailDiagnostic(error) },
     };
   } finally {
     transporter?.close();
@@ -364,9 +322,9 @@ const sendTestEmail = async () => {
   }
   return sendMessage({
     to: recipient,
-    subject: "SalonSathi SMTP delivery test",
-    text: "This is a manually requested SalonSathi SMTP delivery test.",
-    html: "<p>This is a manually requested SalonSathi SMTP delivery test.</p>",
+    subject: "SalonSathi email delivery test",
+    text: "This is a manually requested SalonSathi email delivery test.",
+    html: "<p>This is a manually requested SalonSathi email delivery test.</p>",
   });
 };
 
