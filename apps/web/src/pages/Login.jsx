@@ -51,13 +51,13 @@ export default function Login() {
       setLoading(true)
 
       // Get CSRF token before login
-      await fetchCsrfToken()
+      const loginCsrfToken = await fetchCsrfToken()
 
       // Send login request
       const response = await api.post('/auth/login', {
         email: email.value.trim(),
         password: password.value,
-      })
+      }, { _sessionCsrfToken: loginCsrfToken })
 
       const loggedInUser = response.data.user;
 
