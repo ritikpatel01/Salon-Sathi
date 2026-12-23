@@ -117,17 +117,26 @@ function ServiceCard({ service, onBook }) {
   const [failedUrl, setFailedUrl] = useState(null);
   const imageUrl = service.imageUrl;
   const salon = service.salon;
+  const categoryLabel = service.category
+    ? String(service.category).trim().toLocaleLowerCase().replace(/(^|[\s&/-])([\p{L}])/gu,
+      (_, separator, letter) => `${separator}${letter.toLocaleUpperCase()}`)
+    : "";
 
   return <article className="group flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#180d22] [overflow-wrap:anywhere] shadow-[0_16px_45px_rgba(0,0,0,0.12)] transition-all duration-200 hover:-translate-y-0.5 hover:border-fuchsia-500/40 hover:shadow-[0_20px_48px_rgba(0,0,0,0.25)]">
     <div className="relative aspect-[4/3] overflow-hidden rounded-t-xl bg-[#130b1a]">
       {imageUrl && failedUrl !== imageUrl ? <img src={imageUrl} alt={service.name} loading="lazy" onError={() => setFailedUrl(imageUrl)} className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-[1.025]" />
-        : <div role="img" aria-label={`${service.name} image unavailable`} className="flex h-full w-full items-center justify-center bg-gradient-to-br from-violet-400/20 to-fuchsia-400/10 text-fuchsia-200/70"><span className="grid h-14 w-14 place-items-center rounded-2xl border border-white/10 bg-[#130b1a] text-3xl">✦</span></div>}
+        : <div role="img" aria-label={`${service.name} image unavailable`} className="relative flex h-full w-full items-end overflow-hidden bg-[radial-gradient(ellipse_at_20%_15%,rgba(217,70,239,0.28),transparent_42%),radial-gradient(ellipse_at_90%_85%,rgba(139,92,246,0.3),transparent_48%),linear-gradient(135deg,#2b153a,#140b20_65%,#21102e)] p-5 sm:p-6">
+          <span aria-hidden="true" className="absolute -right-8 -top-12 size-48 rounded-full border border-fuchsia-100/10 bg-fuchsia-200/[0.035] shadow-[0_0_60px_rgba(217,70,239,0.14)]" />
+          <span aria-hidden="true" className="absolute right-8 top-8 size-24 rounded-full border border-violet-100/10" />
+          <span aria-hidden="true" className="absolute right-16 top-16 size-8 rounded-full bg-pink-200/10 blur-sm" />
+          <span className="relative flex items-center gap-3 text-white/90"><span className="grid size-11 place-items-center rounded-2xl border border-fuchsia-100/20 bg-white/[0.07] text-2xl text-pink-200">✦</span><span className="min-w-0"><span className="block text-[10px] font-semibold uppercase tracking-[0.2em] text-fuchsia-100/70">SalonSathi</span><span className="mt-1 block max-w-[16rem] truncate text-sm font-medium">{salon?.salonName ? titleCaseCustomerName(salon.salonName) : "A moment for you"}</span></span></span>
+        </div>}
       <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-linear-to-t from-[#180d22] via-[#180d22]/45 to-transparent" />
-      {service.category && <span className="absolute left-4 top-4 max-w-[85%] truncate rounded-full border border-white/10 bg-[#130b1a] px-3 py-1.5 text-[11px] font-semibold tracking-wide text-white shadow-sm backdrop-blur">{service.category}</span>}
+      {categoryLabel && <span className="absolute left-4 top-4 max-w-[85%] truncate rounded-full border border-white/10 bg-[#130b1a] px-3 py-1.5 text-[11px] font-semibold tracking-wide text-white shadow-sm backdrop-blur">{categoryLabel}</span>}
     </div>
     <div className="flex flex-1 flex-col px-5 pt-2 pb-5">
-      <h3 className="text-lg font-semibold leading-snug text-[#fffafc]">{service.name}</h3>
-      <p className="mt-1 text-sm font-medium text-pink-200">{salon?.salonName && titleCaseCustomerName(salon.salonName)}{salon?.address?.city ? <span className="font-normal text-slate-400"> · {salon.address.city}</span> : null}</p>
+      <h3 className="min-h-14 line-clamp-2 text-lg font-semibold leading-7 text-[#fffafc]">{service.name}</h3>
+      <p className="mt-1 min-h-5 text-sm font-medium text-pink-200">{salon?.salonName && titleCaseCustomerName(salon.salonName)}{salon?.address?.city ? <span className="font-normal text-slate-400"> · {salon.address.city}</span> : null}</p>
       <p className="mt-3 mb-5 line-clamp-2 h-10 whitespace-pre-wrap text-sm leading-5 text-slate-300">{service.description}</p>
       <div className="mt-auto grid grid-cols-[1fr_auto] items-center gap-3 border-t border-white/10 pt-4">
         <div><p className="text-[10px] font-semibold uppercase tracking-[0.15em] text-slate-400">Price</p><p className="mt-0.5 text-base font-semibold text-white">NPR {typeof service.price === "number" ? service.price.toLocaleString("en-IN") : "—"}</p></div>
@@ -163,6 +172,7 @@ function CustomerDashboard() {
 function CustomerHome({ user }) {
   const exploreRef = useRef(null);
   const [activeSection, setActiveSection] = useState("browse");
+  const [expandedSalonId, setExpandedSalonId] = useState(null);
   const [services, setServices] = useState([]);
   const [teamCatalogue, setTeamCatalogue] = useState(null);
   const [servicesByMember, setServicesByMember] = useState(() => new Map());
@@ -484,6 +494,13 @@ function CustomerHome({ user }) {
   const extraService = selectedSalonId && !salons.some(salon => salon.id === selectedSalonId)
     ? selectedBookingService : null;
   const teams = useSalonTeams(salons, extraService);
+  const availableSalons = salons.filter(salon => {
+    const team = teams[salon.id];
+    const count = team?.activeCount ?? team?.activeStaff?.length;
+    return Number.isSafeInteger(count) && count > 0;
+  });
+  const teamsPending = salons.length > 0 && salons.some(salon => teams[salon.id] === undefined);
+  const directoryPending = teamCatalogue === null || teamsPending;
   const timeError = bookingTimeError(bookingForm, selectedBookingService?.duration);
   const preferred = staffOptions.find(person => person._id === bookingForm.staffId);
 
@@ -550,17 +567,31 @@ function CustomerHome({ user }) {
       {activeSection === "browse" && (
         <section className="mt-10 sm:mt-12" aria-labelledby="salon-team-title">
           <h2 id="salon-team-title" className="text-2xl font-semibold tracking-tight">Salon team</h2>
-          {salons.length > 0 && <p className="mt-1.5 text-sm text-slate-300">Choose a team member to request a visit.</p>}
-          <div className="mt-5 grid gap-4">
-            {salons.length === 0 && (
+          {availableSalons.length > 0 && <p className="mt-1.5 text-sm text-slate-300">Choose a salon to explore its available team.</p>}
+          <div className="mt-5">
+            {availableSalons.length === 0 ? (
               <div role="status" className="rounded-3xl border border-white/[0.08] bg-linear-to-br from-[#21102f] via-[#170c23] to-[#11081b] p-6 text-sm text-slate-300">
-                {loading ? "Loading team…" : error ? "Team details are unavailable." : "No salon teams available yet."}
+                {directoryPending ? "Finding salons with available team members…" : error ? "Team details are unavailable." : "No salon teams available yet."}
               </div>
-            )}
-            {salons.map(salon => (
-              <SalonTeamCard key={salon.id} salon={salon} team={teams[salon.id]} servicesByMember={servicesByMember}
-                disabled={bookingSaving || bookingServicesLoading} onSelect={id => bookTeamMember(salon, id)} />
-            ))}
+            ) : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {availableSalons.map(salon => {
+                const team = teams[salon.id];
+                const count = team?.activeCount ?? team?.activeStaff?.length ?? 0;
+                const expanded = expandedSalonId === salon.id;
+                return <button key={salon.id} type="button" aria-expanded={expanded}
+                  aria-controls={`salon-team-${salon.id}`} onClick={() => setExpandedSalonId(expanded ? null : salon.id)}
+                  className={`group min-w-0 rounded-2xl border p-4 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pink-300 ${expanded ? "border-fuchsia-300/35 bg-fuchsia-300/[0.08]" : "border-white/[0.08] bg-[#160d20]/90 hover:border-fuchsia-300/25 hover:bg-white/[0.04]"}`}>
+                  <span className="flex items-start justify-between gap-3"><span className="min-w-0"><span className="block truncate font-semibold text-white">{titleCaseCustomerName(salon.name)}</span><span className="mt-1 block truncate text-sm text-slate-400">{salon.city || "SalonSathi salon"}</span></span><span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl border border-fuchsia-300/15 bg-fuchsia-300/[0.06] text-fuchsia-100">✦</span></span>
+                  <span className="mt-4 flex flex-wrap gap-2"><span className="rounded-full border border-emerald-300/15 bg-emerald-300/[0.06] px-2.5 py-1 text-xs font-medium text-emerald-100">{count} {count === 1 ? "team member" : "team members"}</span><span className="rounded-full border border-white/10 bg-white/[0.035] px-2.5 py-1 text-xs font-medium text-slate-300">{salon.serviceIds.length} {salon.serviceIds.length === 1 ? "service" : "services"}</span></span>
+                  <span className="mt-3 block text-xs font-semibold text-pink-200">{expanded ? "Hide team" : "View team"}</span>
+                </button>;
+              })}
+              {expandedSalonId && availableSalons.some(salon => salon.id === expandedSalonId) && (() => {
+                const salon = availableSalons.find(item => item.id === expandedSalonId);
+                return <div id={`salon-team-${salon.id}`} className="sm:col-span-2 xl:col-span-3"><SalonTeamCard salon={salon} team={teams[salon.id]} servicesByMember={servicesByMember}
+                  disabled={bookingSaving || bookingServicesLoading} onSelect={id => bookTeamMember(salon, id)} /></div>;
+              })()}
+            </div>}
           </div>
         </section>
       )}

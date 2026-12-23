@@ -10,12 +10,12 @@ services:
       test:
         - CMD-SHELL
         - >-
-          mongosh --quiet --eval "const hello=db.adminCommand({hello:1});
-          if (!hello.setName) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}); quit(1); }
-          quit(hello.isWritablePrimary ? 0 : 1)"
-      interval: 5s
-      timeout: 5s
-      retries: 20
+          mongosh --quiet --eval "try { quit(rs.status().ok ? 0 : 1); }
+          catch (e) { quit(rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }).ok ? 0 : 1); }"
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
 
   redis:
     image: redis:7-alpine

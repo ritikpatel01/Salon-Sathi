@@ -130,7 +130,12 @@ export function catalogueSalons(services) {
   for (const service of services) {
     const id = service.salon?._id;
     if (!id || !service._id) continue;
-    if (!salons.has(id)) salons.set(id, { id, name: service.salon.salonName, serviceIds: [] });
+    if (!salons.has(id)) salons.set(id, {
+      id,
+      name: service.salon.salonName,
+      city: service.salon.address?.city || service.salon.city || "",
+      serviceIds: [],
+    });
     salons.get(id).serviceIds.push(service._id);
   }
   return [...salons.values()];
