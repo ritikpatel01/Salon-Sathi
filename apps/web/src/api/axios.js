@@ -61,7 +61,8 @@ const transport = axios.create({
 // Capture at invocation, before Axios can queue asynchronous request interceptors.
 function bindSession(config) {
   if (config._sessionGeneration !== undefined) return config;
-  return { ...config, _sessionScope: sessionScope, _sessionGeneration: sessionGeneration, _sessionCsrfToken: csrfToken };
+  return { ...config, _sessionScope: sessionScope, _sessionGeneration: sessionGeneration,
+    _sessionCsrfToken: config._sessionCsrfToken ?? csrfToken };
 }
 
 const api = {

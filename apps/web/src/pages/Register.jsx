@@ -95,14 +95,14 @@ export default function Register() {
       setLoading(true)
 
       const credentials = { email: email.value.trim(), password: password.value }
-      await fetchCsrfToken()
+      const registrationCsrfToken = await fetchCsrfToken()
 
       // Send registration details and selected role
       const response = await api.post('/auth/register', {
         name: name.value.trim(),
         ...credentials,
         role,
-      })
+      }, { _sessionCsrfToken: registrationCsrfToken })
 
       form.reset()
       if (role === 'customer') {
